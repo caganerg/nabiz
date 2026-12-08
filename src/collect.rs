@@ -81,6 +81,8 @@ pub struct Collector<F: Fs> {
     /// CPUs the topology was read for; reread when the online set changes.
     topology_cpus: Vec<usize>,
     tracker: CpuTracker,
+    /// False when disks are read elsewhere (see [`disk::Reader`]).
+    read_disks: bool,
 }
 
 impl<F: Fs> Collector<F> {
@@ -97,7 +99,15 @@ impl<F: Fs> Collector<F> {
             topology: Topology::default(),
             topology_cpus: Vec::new(),
             tracker: CpuTracker::default(),
+            read_disks: true,
         }
+    }
+
+    /// Leaves `disks` as `None` in every snapshot, for a caller that reads
+    /// them on a [`disk::Reader`] so a hung disk can't block collection.
+    pub fn without_disks(mut self) -> Self {
+        self.read_disks = false;
+        self
     }
 
     pub fn collect(&mut self) -> Snapshot {
@@ -147,7 +157,11 @@ impl<F: Fs> Collector<F> {
             hybrid: self.topology.hybrid,
             cores,
             mem: mem::read_meminfo(&self.fs).ok(),
-            disks: disk::read_disks(&self.fs),
+            disks: if self.read_disks {
+                disk::read_disks(&self.fs)
+            } else {
+                None
+            },
         }
     }
 }
@@ -294,5 +308,13 @@ mod tests {
         // cpu1 lost its sibling and is now shown alone.
         assert_eq!(s.cores[2].thread, ThreadPos::Single);
         assert!(s.cores.iter().all(|r| r.usage.is_some()));
+    }
+
+    #[test]
+    fn without_disks_skips_them() {
+        let fs = fixtures::quad_core_ht();
+        let s = Collector::new(&fs).without_disks().collect();
+        assert_eq!(s.disks, None);
+        assert!(s.mem.is_some());
     }
 }

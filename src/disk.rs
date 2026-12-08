@@ -1,7 +1,15 @@
 //! Disk usage: the block-device filesystems in `/proc/mounts`, each sized
 //! with `statvfs`.
+//!
+//! `statvfs` can block for as long as a device does not answer (a failing
+//! USB disk, a stalled controller). The TUI therefore reads disks through a
+//! [`Reader`] on a thread of its own, so a hung disk freezes only the disks
+//! card, never the screen or the `q` key.
 
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
+use std::time::Duration;
 
 use crate::plain::ratio;
 use crate::sysfs::Fs;
@@ -163,6 +171,50 @@ pub fn read_disks(fs: &impl Fs) -> Option<Vec<Disk>> {
     Some(disks)
 }
 
+/// Reads disks on a background thread, on request.
+///
+/// At most one request waits while a read is running, so a hung read never
+/// piles up work; the results that do arrive are kept in order and
+/// [`Reader::latest`] hands back the newest.
+pub struct Reader {
+    request: SyncSender<()>,
+    results: Receiver<Option<Vec<Disk>>>,
+}
+
+impl Reader {
+    pub fn spawn<F: Fs + Send + 'static>(fs: F) -> std::io::Result<Self> {
+        let (request, requests) = mpsc::sync_channel::<()>(1);
+        let (done, results) = mpsc::channel();
+        thread::Builder::new().name("disks".into()).spawn(move || {
+            // Ends when the Reader is dropped (or stops listening).
+            while requests.recv().is_ok() {
+                if done.send(read_disks(&fs)).is_err() {
+                    break;
+                }
+            }
+        })?;
+        Ok(Reader { request, results })
+    }
+
+    /// Asks for a fresh reading. Never blocks: if a read is still running
+    /// and another request already waits, this one is dropped.
+    pub fn request(&self) {
+        let _ = self.request.try_send(());
+    }
+
+    /// The newest reading that arrived since the last call, if any.
+    pub fn latest(&self) -> Option<Option<Vec<Disk>>> {
+        self.results.try_iter().last()
+    }
+
+    /// Waits at most `timeout` for a reading, so the first frame can show
+    /// disks without waiting on one that hangs.
+    pub fn wait(&self, timeout: Duration) -> Option<Option<Vec<Disk>>> {
+        let first = self.results.recv_timeout(timeout).ok()?;
+        Some(self.latest().unwrap_or(first))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +334,63 @@ tmpfs /run tmpfs rw 0 0
             avail: 45,
         };
         assert!((d.frac() - 50.0 / 95.0).abs() < 1e-6);
+    }
+
+    /// A filesystem whose `statvfs` blocks until told to go on, like a disk
+    /// that stopped answering.
+    struct HungFs {
+        inner: MemFs,
+        go: std::sync::Mutex<Receiver<()>>,
+    }
+
+    impl Fs for HungFs {
+        fn read(&self, path: &Path) -> std::io::Result<String> {
+            self.inner.read(path)
+        }
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<String>> {
+            self.inner.list(dir)
+        }
+        fn space(&self, mount: &Path) -> std::io::Result<crate::sysfs::Space> {
+            let _ = self.go.lock().unwrap().recv();
+            self.inner.space(mount)
+        }
+    }
+
+    #[test]
+    fn reader_reads_on_request() {
+        let fs = MemFs::new()
+            .with("/proc/mounts", MOUNTS)
+            .with_space("/", 200 * GIB, 50 * GIB);
+        let reader = Reader::spawn(fs).unwrap();
+        assert_eq!(reader.latest(), None);
+        reader.request();
+        let disks = reader.wait(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(disks.len(), 1);
+        assert_eq!(disks[0].name(), "nvme0n1p2");
+    }
+
+    #[test]
+    fn hung_disk_never_blocks_the_caller() {
+        let (go, wait) = mpsc::channel();
+        let fs = HungFs {
+            inner: MemFs::new()
+                .with("/proc/mounts", "/dev/sda1 / ext4 rw 0 0\n")
+                .with_space("/", 100 * GIB, 10 * GIB),
+            go: std::sync::Mutex::new(wait),
+        };
+        let reader = Reader::spawn(fs).unwrap();
+        // The first read hangs; more requests return at once and don't queue.
+        for _ in 0..100 {
+            reader.request();
+        }
+        assert_eq!(reader.wait(Duration::from_millis(50)), None);
+        assert_eq!(reader.latest(), None);
+        // The disk answers again: the hung read and at most one queued
+        // request complete, and the newest result is handed back.
+        for _ in 0..2 {
+            go.send(()).unwrap();
+        }
+        let disks = reader.wait(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(disks[0].used, 10 * GIB);
     }
 }

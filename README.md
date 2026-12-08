@@ -201,6 +201,9 @@ Palet yumuşak tonlardadır (Nord benzeri); ekran sakin kalır, sayılar öne ç
   `/sys/block/dm-*/slaves` üzerinden bulunan asıl bölümün adıyla (örneğin
   `nvme0n1p3`) gösterilir; LUKS bir LVM birimi üzerindeyse o birimin adı
   kullanılır. LVM adları (`fedora-root` gibi) olduğu gibi kalır.
+- Diskler ayrı bir iş parçacığında okunur. Yanıt vermeyen bir disk
+  (`statvfs` takılırsa) ekranı ve tuşları dondurmaz; kart, gelen son ölçümü
+  göstermeye devam eder.
 - Diskler kartı en fazla üç satırdır; daha fazla disk varsa başlıkta
   `+N disk daha` yazar. Alçak terminallerde çekirdek kartına önce üç satır
   bırakılır, diskler ondan sonra sığdığı kadar gösterilir; hiç yer kalmazsa

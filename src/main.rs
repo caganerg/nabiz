@@ -38,6 +38,8 @@ use theme::{ColorMode, Theme};
 
 /// The first frame shows "measuring…"; take the second sample soon after.
 const FIRST_SAMPLE: Duration = Duration::from_millis(250);
+/// How long the first frame waits for disks before drawing without them.
+const FIRST_DISKS: Duration = Duration::from_millis(200);
 /// Samples of overall usage kept for the header sparkline.
 const HISTORY_LEN: usize = 60;
 
@@ -180,8 +182,16 @@ fn run_tui() -> io::Result<()> {
     ));
     let mut interval_idx = DEFAULT_INTERVAL;
     let interval = |idx: usize| Duration::from_millis(INTERVALS_MS[idx]);
-    let mut collector = Collector::new(RealFs);
+    // Disks are read on their own thread: `statvfs` on a device that stopped
+    // answering blocks, and must not take the screen and the keys with it.
+    let disk_reader = disk::Reader::spawn(RealFs)?;
+    disk_reader.request();
+    let mut collector = Collector::new(RealFs).without_disks();
     let mut snapshot = collector.collect();
+    // Until disks are read (or while every read hangs), the card says
+    // "okunamadı"; afterwards it keeps the last reading that arrived.
+    let mut disks = disk_reader.wait(FIRST_DISKS).flatten();
+    snapshot.disks = disks.clone();
     let mut history: VecDeque<f32> = VecDeque::with_capacity(HISTORY_LEN + 1);
 
     install_panic_hook();
@@ -226,7 +236,12 @@ fn run_tui() -> io::Result<()> {
 
         let now = Instant::now();
         if now >= next_tick {
+            disk_reader.request();
+            if let Some(latest) = disk_reader.latest() {
+                disks = latest;
+            }
             snapshot = collector.collect();
+            snapshot.disks = disks.clone();
             if let Some(u) = snapshot.overall {
                 if history.len() == HISTORY_LEN {
                     history.pop_front();
