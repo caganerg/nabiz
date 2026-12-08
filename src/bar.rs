@@ -4,7 +4,7 @@
 use ratatui::style::Style;
 use ratatui::text::Span;
 
-use crate::theme::{self, Rgb, Stops, Theme};
+use crate::theme::{Rgb, Stops, Theme};
 
 /// Left-aligned partial blocks, indexed by eighths filled (0–8).
 const EIGHTHS: [char; 9] = [' ', '▏', '▎', '▍', '▌', '▋', '▊', '▉', '█'];
@@ -100,7 +100,7 @@ fn cells(width: usize, segments: &[Segment]) -> Vec<Cell> {
 pub fn bar(theme: &Theme, width: usize, segments: &[Segment]) -> Vec<Span<'static>> {
     let pos = |i: usize| (i as f32 + 0.5) / width.max(1) as f32;
     let color = |seg: usize, i: usize| match segments[seg].fill {
-        Fill::Gradient(stops) => theme::gradient(stops, pos(i)),
+        Fill::Gradient(stops) => theme.gradient(stops, pos(i)),
         Fill::Solid(c) => c,
     };
     let mut out: Vec<Span<'static>> = Vec::with_capacity(width);

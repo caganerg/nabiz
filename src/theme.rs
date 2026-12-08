@@ -100,26 +100,81 @@ pub fn ansi256(Rgb(r, g, b): Rgb) -> u8 {
     }
 }
 
+/// One of the 16 ANSI colours for `c`, chosen by hue rather than by
+/// distance: the palette is muted, and the nearest of 16 colours to most of
+/// it is a grey, which would lose the green → yellow → red of a usage bar.
+/// Low-saturation colours become greys (never black, which vanishes on a
+/// dark background); the rest take their hue's colour, the light variant
+/// for light colours.
+pub fn ansi16(Rgb(r, g, b): Rgb) -> Color {
+    let (r, g, b) = (f32::from(r), f32::from(g), f32::from(b));
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let chroma = max - min;
+    let light = (max + min) / 2.0;
+    // HSL saturation.
+    let sat = chroma / (255.0 - (2.0 * light - 255.0).abs()).max(1.0);
+    if sat < 0.18 {
+        return match light {
+            l if l < 125.0 => Color::DarkGray,
+            l if l < 200.0 => Color::Gray,
+            _ => Color::White,
+        };
+    }
+    let hue = if max == r {
+        60.0 * ((g - b) / chroma).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / chroma) + 120.0
+    } else {
+        60.0 * ((r - g) / chroma) + 240.0
+    };
+    let bright = light >= 150.0;
+    let pick = |dark: Color, lit: Color| if bright { lit } else { dark };
+    match hue {
+        h if h < 25.0 || h >= 330.0 => pick(Color::Red, Color::LightRed),
+        h if h < 75.0 => pick(Color::Yellow, Color::LightYellow),
+        h if h < 160.0 => pick(Color::Green, Color::LightGreen),
+        h if h < 200.0 => pick(Color::Cyan, Color::LightCyan),
+        h if h < 260.0 => pick(Color::Blue, Color::LightBlue),
+        _ => pick(Color::Magenta, Color::LightMagenta),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorMode {
     /// `NO_COLOR`: bars and text only.
     Mono,
+    /// The 16 ANSI colours, for terminals such as the Linux console.
+    Ansi16,
     Ansi256,
     TrueColor,
 }
 
 impl ColorMode {
     /// `NO_COLOR` set to any non-empty value wins (see no-color.org);
-    /// `COLORTERM=truecolor|24bit` enables RGB, otherwise 256 colours.
-    pub fn detect(no_color: Option<&str>, colorterm: Option<&str>) -> Self {
+    /// `COLORTERM=truecolor|24bit` enables RGB. A `TERM` known to have only
+    /// 16 colours (the Linux console, `*-16color`, `*-color`, …) gets
+    /// those; anything else gets 256, which nearly every terminal has.
+    pub fn detect(no_color: Option<&str>, colorterm: Option<&str>, term: Option<&str>) -> Self {
         if no_color.is_some_and(|v| !v.is_empty()) {
             ColorMode::Mono
         } else if matches!(colorterm, Some("truecolor" | "24bit")) {
             ColorMode::TrueColor
+        } else if term.is_some_and(has_16_colors) {
+            ColorMode::Ansi16
         } else {
             ColorMode::Ansi256
         }
     }
+}
+
+/// `TERM` values whose terminals show 8 or 16 colours, not 256.
+fn has_16_colors(term: &str) -> bool {
+    !term.contains("256color")
+        && (matches!(term, "linux" | "cons25" | "ansi" | "rxvt" | "eterm")
+            || term.ends_with("-16color")
+            || term.ends_with("-8color")
+            || term.ends_with("-color"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,9 +194,24 @@ impl Theme {
     pub fn color(&self, c: Rgb) -> Option<Color> {
         match self.mode {
             ColorMode::Mono => None,
+            ColorMode::Ansi16 => Some(ansi16(c)),
             ColorMode::Ansi256 => Some(Color::Indexed(ansi256(c))),
             ColorMode::TrueColor => Some(Color::Rgb(c.0, c.1, c.2)),
         }
+    }
+
+    /// The colour at `t` along `stops`. With 16 colours there is nothing to
+    /// blend into (a mix of two hues is often a grey), so it is the colour of
+    /// the nearest stop instead, and gradients step from one to the next.
+    pub fn gradient(&self, stops: &Stops, t: f32) -> Rgb {
+        if self.mode != ColorMode::Ansi16 {
+            return gradient(stops, t);
+        }
+        let t = if t.is_finite() { t } else { 0.0 };
+        stops
+            .iter()
+            .min_by(|a, b| (a.0 - t).abs().total_cmp(&(b.0 - t).abs()))
+            .map_or(Rgb(0, 0, 0), |&(_, c)| c)
     }
 
     pub fn fg(&self, c: Rgb) -> Style {
@@ -183,11 +253,11 @@ impl Theme {
     }
 
     pub fn usage(&self, frac: f32) -> Style {
-        self.fg(gradient(USAGE, frac))
+        self.fg(self.gradient(USAGE, frac))
     }
 
     pub fn heat(&self, r: &Reading) -> Style {
-        let style = self.fg(gradient(HEAT, r.heat()));
+        let style = self.fg(self.gradient(HEAT, r.heat()));
         if r.critical() {
             style.add_modifier(Modifier::BOLD)
         } else {
@@ -233,16 +303,96 @@ mod tests {
     #[test]
     fn color_mode_detection() {
         assert_eq!(
-            ColorMode::detect(Some("1"), Some("truecolor")),
+            ColorMode::detect(Some("1"), Some("truecolor"), None),
             ColorMode::Mono
         );
         // An empty NO_COLOR does not disable colour.
         assert_eq!(
-            ColorMode::detect(Some(""), Some("truecolor")),
+            ColorMode::detect(Some(""), Some("truecolor"), None),
             ColorMode::TrueColor
         );
-        assert_eq!(ColorMode::detect(None, Some("24bit")), ColorMode::TrueColor);
-        assert_eq!(ColorMode::detect(None, None), ColorMode::Ansi256);
+        assert_eq!(
+            ColorMode::detect(None, Some("24bit"), None),
+            ColorMode::TrueColor
+        );
+        assert_eq!(ColorMode::detect(None, None, None), ColorMode::Ansi256);
+        let term = |t| ColorMode::detect(None, None, Some(t));
+        for t in ["linux", "xterm-16color", "xterm-color", "rxvt", "ansi"] {
+            assert_eq!(term(t), ColorMode::Ansi16, "{t}");
+        }
+        for t in ["xterm-256color", "tmux-256color", "xterm", "screen", "foot"] {
+            assert_eq!(term(t), ColorMode::Ansi256, "{t}");
+        }
+        // NO_COLOR and truecolor still win over TERM.
+        assert_eq!(
+            ColorMode::detect(Some("1"), None, Some("linux")),
+            ColorMode::Mono
+        );
+        assert_eq!(
+            ColorMode::detect(None, Some("truecolor"), Some("linux")),
+            ColorMode::TrueColor
+        );
+    }
+
+    #[test]
+    fn ansi16_keeps_the_palette_meaning() {
+        // Greys stay grey and are never black.
+        assert_eq!(ansi16(BORDER), Color::DarkGray);
+        assert_eq!(ansi16(TRACK), Color::DarkGray);
+        assert_eq!(ansi16(CACHE), Color::DarkGray);
+        assert_eq!(ansi16(MUTED), Color::Gray);
+        assert_eq!(ansi16(Rgb(0, 0, 0)), Color::DarkGray);
+        assert_eq!(ansi16(Rgb(255, 255, 255)), Color::White);
+        // Usage runs green → yellow → orange → red.
+        let usage: Vec<Color> = USAGE.iter().map(|&(_, c)| ansi16(c)).collect();
+        assert_eq!(
+            usage,
+            [
+                Color::LightGreen,
+                Color::LightYellow,
+                Color::LightRed,
+                Color::Red
+            ]
+        );
+        // Heat runs blue → cyan → yellow → orange → red.
+        let heat: Vec<Color> = HEAT.iter().map(|&(_, c)| ansi16(c)).collect();
+        assert_eq!(
+            heat,
+            [
+                Color::LightBlue,
+                Color::LightCyan,
+                Color::LightYellow,
+                Color::LightRed,
+                Color::Red
+            ]
+        );
+        assert_eq!(ansi16(ACCENT), Color::LightCyan);
+        assert_eq!(ansi16(P_CORE), Color::LightMagenta);
+        assert_eq!(ansi16(E_CORE), Color::LightCyan);
+        // No point along either gradient falls to a grey.
+        let t = Theme::new(ColorMode::Ansi16);
+        for stops in [USAGE, HEAT] {
+            for i in 0..=100 {
+                let c = ansi16(t.gradient(stops, i as f32 / 100.0));
+                assert!(
+                    !matches!(c, Color::DarkGray | Color::Gray | Color::White),
+                    "{i}% → {c:?}"
+                );
+            }
+        }
+        // Usage steps at the midpoints between stops.
+        let at = |f: f32| t.usage(f).fg.unwrap();
+        assert_eq!(at(0.2), Color::LightGreen);
+        assert_eq!(at(0.3), Color::LightYellow);
+        assert_eq!(at(0.7), Color::LightRed);
+        assert_eq!(at(0.95), Color::Red);
+        // Other modes still blend.
+        let rgb = Theme::new(ColorMode::TrueColor);
+        assert_eq!(rgb.gradient(USAGE, 0.25), gradient(USAGE, 0.25));
+        // Pure primaries.
+        assert_eq!(ansi16(Rgb(200, 0, 0)), Color::Red);
+        assert_eq!(ansi16(Rgb(0, 0, 200)), Color::Blue);
+        assert_eq!(ansi16(Rgb(0, 160, 0)), Color::Green);
     }
 
     #[test]

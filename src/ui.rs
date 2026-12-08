@@ -824,6 +824,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn sixteen_colors_use_only_ansi_colors() {
+        let fs = fixtures::hybrid();
+        let buf = buffer(&measured(&fs, 20, 0.7), 120, 30, ColorMode::Ansi16);
+        for cell in buf.content() {
+            assert!(
+                !matches!(cell.fg, Color::Rgb(..) | Color::Indexed(_)),
+                "{cell:?}"
+            );
+        }
+        // The 70 % bars step through green and yellow into orange.
+        let fgs: Vec<Color> = buf.content().iter().map(|c| c.fg).collect();
+        for c in [Color::LightGreen, Color::LightYellow, Color::LightRed] {
+            assert!(fgs.contains(&c), "{c:?}");
+        }
+    }
+
+    #[test]
     fn column_choice() {
         let snap = measured(&fixtures::hybrid(), 20, 0.1);
         let g = groups(&snap);

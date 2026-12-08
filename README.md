@@ -109,6 +109,11 @@ Aralık şu adımlarla değişir: 250 ms, 500 ms, 750 ms, 1 sn (varsayılan), 1,
   önbellek parçası kullanılan bellekten ayırt edilebilsin diye `░` ile çizilir.
 - `COLORTERM=truecolor` (veya `24bit`) 24 bit rengi açar. Bu değişken yoksa
   renkler en yakın xterm-256 rengine eşlenir.
+- `TERM` yalnızca 16 renkli bir terminali gösteriyorsa (Linux konsolu
+  `linux`, `*-16color`, `*-color`, `rxvt`, `ansi` gibi) 16 temel renk
+  kullanılır. Renkler mesafeye göre değil tonlarına göre eşlenir; yoksa soluk
+  palet çoğunlukla griye düşerdi. Çubuklardaki geçişler bu kipte karışım yerine
+  basamaklıdır (yeşil → sarı → turuncu → kırmızı).
 
 ## Testler
 

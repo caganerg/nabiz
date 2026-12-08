@@ -179,6 +179,7 @@ fn run_tui() -> io::Result<()> {
     let theme = Theme::new(ColorMode::detect(
         std::env::var("NO_COLOR").ok().as_deref(),
         std::env::var("COLORTERM").ok().as_deref(),
+        std::env::var("TERM").ok().as_deref(),
     ));
     let mut interval_idx = DEFAULT_INTERVAL;
     let interval = |idx: usize| Duration::from_millis(INTERVALS_MS[idx]);
