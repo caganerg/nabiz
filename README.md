@@ -84,9 +84,18 @@ Debian/Ubuntu paketi olarak derlemek için (`dpkg-dev` paketi gerekir):
 sudo apt install ./target/debian/nabiz_0.2.1-1_amd64.deb
 ```
 
-Paketin istediği en düşük glibc sürümü, derlendiği sistemden gelir.
-`dpkg-shlibdeps` bunu binary'den hesaplayıp `Depends` alanına yazar, böylece
-apt uyumsuz bir sisteme kurulumu baştan reddeder.
+Fedora paketi olarak derlemek için (`rpm-build` paketi gerekir):
+
+```sh
+./scripts/build-rpm.sh
+sudo dnf install ./target/rpm/nabiz-0.2.1-1.fc45.x86_64.rpm
+```
+
+İki pakette de istenen en düşük glibc sürümü, paketin derlendiği sistemden
+gelir. `dpkg-shlibdeps` ve `rpmbuild` bunu binary'den hesaplayıp paketin
+bağımlılıklarına yazar, böylece apt ya da dnf uyumsuz bir sisteme kurulumu
+baştan reddeder. Örneğin Fedora 45'te derlenen paket glibc 2.39 ister, yani
+Fedora 40 ve sonrasına kurulur.
 
 Normal kullanıcıyla çalışır, root yetkisi hiçbir zaman gerekmez.
 
