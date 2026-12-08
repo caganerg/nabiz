@@ -165,7 +165,9 @@ okumayı paylaşır. Çok soketli makinelerde her coretemp örneğinin `Package 
 etiketi, çekirdeklerinin hangi pakete ait olduğunu söyler.
 
 coretemp yoksa (AMD işlemci, sanal makine ya da modül yüklenmemiş) kullanım,
-bellek ve swap yine çalışır; sıcaklıklar `—` olarak gösterilir.
+bellek ve swap yine çalışır; sıcaklıklar `—` olarak gösterilir. Modül program
+açıkken yüklenir (ya da yeniden yüklenip başka bir `hwmonN` numarası alırsa)
+sıcaklıklar birkaç saniye içinde kendiliğinden gelir.
 
 ### Renkler, çipin kendi sınırlarına göre
 
@@ -216,7 +218,8 @@ Palet yumuşak tonlardadır (Nord benzeri); ekran sakin kalır, sayılar öne ç
 
 - Döngü bir tuşa, yeniden boyutlandırmaya ya da bir sonraki tike kadar
   `crossterm::event::poll` içinde bekler; meşgul bekleme yoktur. coretemp keşfi
-  başlangıçta bir kez yapılır, her tikte yalnızca `temp*_input` yeniden okunur.
+  başlangıçta yapılır, her tikte yalnızca `temp*_input` yeniden okunur; hiçbir
+  sıcaklık okunamıyorsa keşif en fazla 5 sn'de bir tekrarlanır.
   Topoloji yalnızca çevrimiçi CPU kümesi değiştiğinde yeniden okunur. Ölçülen
   yük, varsayılan 1 sn aralıkta bir çekirdeğin yaklaşık %0,3'ü (10 sn'de 27 ms
   CPU zamanı), 250 ms'de ise yaklaşık %1'idir.

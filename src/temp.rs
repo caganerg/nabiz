@@ -118,6 +118,11 @@ pub struct CoreTemps {
 }
 
 impl CoreTemps {
+    /// True when no sensor could be read at all.
+    pub fn is_empty(&self) -> bool {
+        self.packages.is_empty() && self.cores.is_empty()
+    }
+
     /// Temperature of the physical core a logical CPU runs on. Hyper-Threading
     /// siblings share a `core_id` and so get the same reading.
     pub fn for_cpu(&self, topo: &CpuTopo) -> Option<Reading> {

@@ -2,14 +2,14 @@
 //! All I/O happens here; the UI never touches the filesystem.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::cpu::{self, CpuTracker};
 use crate::disk::{self, Disk};
 use crate::format;
 use crate::mem::{self, MemInfo};
 use crate::sysfs::Fs;
-use crate::temp::{CoreTempSensors, Reading};
+use crate::temp::{CoreTempSensors, CoreTemps, Reading};
 use crate::topology::{CoreKind, Topology};
 
 /// Where a logical CPU sits among its Hyper-Threading siblings, so the UI
@@ -73,10 +73,17 @@ impl Snapshot {
     }
 }
 
+/// Least time between two searches for coretemp while no temperature can be
+/// read, so a machine without it (a VM) doesn't rescan hwmon every tick.
+const REDISCOVER_AFTER: Duration = Duration::from_secs(5);
+
 pub struct Collector<F: Fs> {
     fs: F,
     cpu_model: Option<String>,
     sensors: CoreTempSensors,
+    /// When the sensors were last searched for.
+    discovered: Instant,
+    rediscover_after: Duration,
     topology: Topology,
     /// CPUs the topology was read for; reread when the online set changes.
     topology_cpus: Vec<usize>,
@@ -96,6 +103,8 @@ impl<F: Fs> Collector<F> {
             fs,
             cpu_model,
             sensors,
+            discovered: Instant::now(),
+            rediscover_after: REDISCOVER_AFTER,
             topology: Topology::default(),
             topology_cpus: Vec::new(),
             tracker: CpuTracker::default(),
@@ -125,7 +134,7 @@ impl<F: Fs> Collector<F> {
             self.topology_cpus = online;
         }
 
-        let temps = self.sensors.read(&self.fs);
+        let temps = self.temperatures();
         let mut cores: Vec<CoreRow> = usage
             .per_cpu
             .iter()
@@ -163,6 +172,20 @@ impl<F: Fs> Collector<F> {
                 None
             },
         }
+    }
+
+    /// Reads the coretemp sensors. When none can be read, searches for them
+    /// again (at most every [`REDISCOVER_AFTER`]): coretemp may have been
+    /// loaded after start-up, or reloaded under a new `hwmonN` number, which
+    /// leaves every path found before pointing nowhere.
+    fn temperatures(&mut self) -> CoreTemps {
+        let temps = self.sensors.read(&self.fs);
+        if !temps.is_empty() || self.discovered.elapsed() < self.rediscover_after {
+            return temps;
+        }
+        self.sensors = CoreTempSensors::discover(&self.fs);
+        self.discovered = Instant::now();
+        self.sensors.read(&self.fs)
     }
 }
 
@@ -316,5 +339,56 @@ mod tests {
         let s = Collector::new(&fs).without_disks().collect();
         assert_eq!(s.disks, None);
         assert!(s.mem.is_some());
+    }
+
+    /// Adds a coretemp instance with a package and one core sensor.
+    fn add_coretemp(fs: &crate::sysfs::MemFs, hwmon: &str, milli: u32) {
+        let base = format!("/sys/class/hwmon/{hwmon}");
+        fs.set(&format!("{base}/name"), "coretemp\n");
+        fs.set(&format!("{base}/temp1_label"), "Package id 0\n");
+        fs.set(&format!("{base}/temp1_input"), &format!("{milli}\n"));
+        fs.set(&format!("{base}/temp2_label"), "Core 0\n");
+        fs.set(&format!("{base}/temp2_input"), &format!("{milli}\n"));
+    }
+
+    #[test]
+    fn coretemp_loaded_after_start_is_found() {
+        let fs = fixtures::vm();
+        let mut c = Collector::new(&fs);
+        assert!(!c.collect().has_coretemp);
+        add_coretemp(&fs, "hwmon4", 52000);
+        // Not searched again before REDISCOVER_AFTER has passed.
+        assert!(c.collect().packages.is_empty());
+        c.rediscover_after = Duration::ZERO;
+        let s = c.collect();
+        assert!(s.has_coretemp);
+        assert_eq!(s.packages[0].1.celsius, 52.0);
+        assert_eq!(s.cores[0].temp.unwrap().celsius, 52.0);
+    }
+
+    #[test]
+    fn coretemp_reloaded_under_a_new_number_is_found() {
+        let fs = fixtures::quad_core_ht();
+        let mut c = Collector::new(&fs);
+        c.rediscover_after = Duration::ZERO;
+        assert_eq!(c.collect().packages[0].1.celsius, 45.0);
+        // `rmmod coretemp; modprobe coretemp`: hwmon3 is gone, hwmon5 appears.
+        fs.remove_prefix("/sys/class/hwmon/hwmon3");
+        add_coretemp(&fs, "hwmon5", 47000);
+        let s = c.collect();
+        assert_eq!(s.packages[0].1.celsius, 47.0);
+    }
+
+    #[test]
+    fn working_sensors_are_not_searched_again() {
+        let fs = fixtures::quad_core_ht();
+        let mut c = Collector::new(&fs);
+        c.rediscover_after = Duration::ZERO;
+        // A second coretemp instance appearing must not replace sensors that
+        // still read fine.
+        add_coretemp(&fs, "hwmon9", 99000);
+        let s = c.collect();
+        assert_eq!(s.packages.len(), 1);
+        assert_eq!(s.packages[0].1.celsius, 45.0);
     }
 }
