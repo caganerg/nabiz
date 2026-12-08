@@ -81,14 +81,14 @@ Debian/Ubuntu paketi olarak derlemek için (`dpkg-dev` paketi gerekir):
 
 ```sh
 ./scripts/build-deb.sh
-sudo apt install ./target/debian/nabiz_0.2.1-1_amd64.deb
+sudo apt install ./target/debian/nabiz_0.2.2-1_amd64.deb
 ```
 
 Fedora paketi olarak derlemek için (`rpm-build` paketi gerekir):
 
 ```sh
 ./scripts/build-rpm.sh
-sudo dnf install ./target/rpm/nabiz-0.2.1-1.fc45.x86_64.rpm
+sudo dnf install ./target/rpm/nabiz-0.2.2-1.fc45.x86_64.rpm
 ```
 
 İki pakette de istenen en düşük glibc sürümü, paketin derlendiği sistemden
