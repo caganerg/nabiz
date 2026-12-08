@@ -146,7 +146,7 @@ Bütün değerler düz metin dosyalarından `std::fs` ile okunur.
 | `temp.rs`     | `/sys/class/hwmon/hwmon*/`                | `coretemp`'i hwmon numarasıyla değil, `name` dosyasıyla bulur. `Package id X` ve `Core N` etiketlerini okur; eşikler `temp*_max` / `temp*_crit` dosyalarından gelir. |
 | `topology.rs` | `/sys/devices/system/cpu/cpuN/topology/`, `/sys/devices/cpu_{core,atom}/cpus` | `core_id` ve `physical_package_id`; P/E tespiti; CPU aralık listesi ayrıştırıcısı (`0-3,8,10-11`). |
 | `mem.rs`      | `/proc/meminfo`                           | kullanılan = MemTotal − MemAvailable; önbellek = Buffers + Cached + SReclaimable − Shmem; kullanılan swap = SwapTotal − SwapFree. |
-| `disk.rs`     | `/proc/mounts`, `statvfs`                 | `/dev/` altındaki blok aygıtlarına bağlı dosya sistemleri; loop aygıtları, `/boot` altı ve squashfs/iso9660/udf atlanır, aynı aygıt (bind mount, btrfs alt birimi) bir kez sayılır. `/` başta, kalanlar büyükten küçüğe. Doluluk `df` gibi hesaplanır: kullanılan / (kullanılan + kullanılabilir), yani root'a ayrılan alan boş sayılmaz. |
+| `disk.rs`     | `/proc/mounts`, `statvfs`, `/sys/block`   | `/dev/` altındaki blok aygıtlarına bağlı dosya sistemleri; loop aygıtları, `/boot` altı ve squashfs/iso9660/udf atlanır, aynı aygıt (bind mount, btrfs alt birimi) bir kez sayılır. `/` başta, kalanlar büyükten küçüğe. Doluluk `df` gibi hesaplanır: kullanılan / (kullanılan + kullanılabilir), yani root'a ayrılan alan boş sayılmaz. |
 | `collect.rs`  | `/proc/uptime`                            | Hepsini düz bir `Snapshot` yapısında birleştirir. |
 
 `sysfs.rs` küçük `Fs` trait'ini içerir (dosya okuma, dizin listeleme ve
@@ -196,7 +196,11 @@ Palet yumuşak tonlardadır (Nord benzeri); ekran sakin kalır, sayılar öne ç
   olmaz. Sütun geçişleri her zaman fiziksel çekirdeklerin arasına düşer, yani
   bir HT çifti asla bölünmez.
 - Diskler aygıt adlarıyla (`sda1`, `nvme0n1p2` gibi) listelenir; bağlama
-  noktası yalnızca `--once` çıktısında satırın sonunda yazar.
+  noktası yalnızca `--once` çıktısında satırın sonunda yazar. LUKS ile
+  şifrelenmiş bir disk, hiçbir şey söylemeyen `luks-<uuid>` adıyla değil,
+  `/sys/block/dm-*/slaves` üzerinden bulunan asıl bölümün adıyla (örneğin
+  `nvme0n1p3`) gösterilir; LUKS bir LVM birimi üzerindeyse o birimin adı
+  kullanılır. LVM adları (`fedora-root` gibi) olduğu gibi kalır.
 - Diskler kartı en fazla üç satırdır; daha fazla disk varsa başlıkta
   `+N disk daha` yazar. Alçak terminallerde çekirdek kartına önce üç satır
   bırakılır, diskler ondan sonra sığdığı kadar gösterilir; hiç yer kalmazsa

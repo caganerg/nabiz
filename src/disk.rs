@@ -13,6 +13,8 @@ pub struct Disk {
     pub mount: String,
     /// The block device, e.g. `/dev/nvme0n1p2`.
     pub device: String,
+    /// The short name shown for it; see [`device_name`].
+    pub name: String,
     pub total: u64,
     pub used: u64,
     /// Free space an unprivileged user may still use.
@@ -20,10 +22,9 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// The device's short name, as `lsblk` lists it: `/dev/nvme0n1p2` is
-    /// `nvme0n1p2`, `/dev/mapper/vg-data` is `vg-data`.
+    /// The device's short name, e.g. `nvme0n1p2` or `vg-data`.
     pub fn name(&self) -> &str {
-        self.device.rsplit('/').next().unwrap_or(&self.device)
+        &self.name
     }
 
     /// Fullness as `df` reports it: `used / (used + avail)`, so the space
@@ -95,6 +96,50 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+const SYS_BLOCK: &str = "/sys/block";
+
+/// The short name a disk is shown by: the last component of its device path,
+/// as `lsblk` lists it (`/dev/nvme0n1p2` is `nvme0n1p2`, `/dev/mapper/vg-data`
+/// is `vg-data`). A dm-crypt device is the exception: distributions name it
+/// `luks-<uuid>`, which says nothing, so it is shown by the device it
+/// decrypts instead (`nvme0n1p3`, or the LVM name when it sits on LVM).
+fn device_name(fs: &impl Fs, device: &str) -> String {
+    let short = device.rsplit('/').next().unwrap_or(device);
+    let mapped = device.starts_with("/dev/mapper/") || short.starts_with("dm-");
+    mapped
+        .then(|| crypt_backing(fs, short))
+        .flatten()
+        .unwrap_or_else(|| short.to_owned())
+}
+
+/// The device under the dm-crypt target called `name` (its mapper name or
+/// its `dm-N` kernel name), or `None` when it is not a crypt target, sits
+/// on more than one device, or sysfs can't say.
+fn crypt_backing(fs: &impl Fs, name: &str) -> Option<String> {
+    let root = Path::new(SYS_BLOCK);
+    let dm_name = |dm: &str| {
+        fs.read(&root.join(dm).join("dm/name"))
+            .ok()
+            .map(|n| n.trim().to_owned())
+    };
+    let dm = fs
+        .list(root)
+        .ok()?
+        .into_iter()
+        .filter(|e| e.starts_with("dm-"))
+        .find(|e| e == name || dm_name(e).as_deref() == Some(name))?;
+    let uuid = fs.read(&root.join(&dm).join("dm/uuid")).ok()?;
+    if !uuid.trim().starts_with("CRYPT-") {
+        return None;
+    }
+    match fs.list(&root.join(&dm).join("slaves")).ok()?.as_slice() {
+        // LUKS on LVM: name the logical volume, not `dm-1`.
+        [slave] if slave.starts_with("dm-") => dm_name(slave),
+        [slave] => Some(slave.clone()),
+        _ => None,
+    }
+}
+
 /// Every disk, `/` first and then the largest first. Mounts that can't be
 /// sized (or report zero size) are left out. `None` only when
 /// `/proc/mounts` itself is unreadable.
@@ -108,6 +153,7 @@ pub fn read_disks(fs: &impl Fs) -> Option<Vec<Disk>> {
                 used: space.total.saturating_sub(space.free),
                 avail: space.avail.min(space.free),
                 total: space.total,
+                name: device_name(fs, &m.device),
                 mount: m.point,
                 device: m.device,
             })
@@ -169,16 +215,59 @@ tmpfs /run tmpfs rw 0 0
 
     #[test]
     fn name_is_the_last_device_component() {
-        let disk = |device: &str| Disk {
-            mount: "/".into(),
-            device: device.into(),
-            total: 1,
-            used: 0,
-            avail: 1,
-        };
-        assert_eq!(disk("/dev/nvme0n1p2").name(), "nvme0n1p2");
-        assert_eq!(disk("/dev/sda1").name(), "sda1");
-        assert_eq!(disk("/dev/mapper/vg-data").name(), "vg-data");
+        let fs = MemFs::new();
+        assert_eq!(device_name(&fs, "/dev/nvme0n1p2"), "nvme0n1p2");
+        assert_eq!(device_name(&fs, "/dev/sda1"), "sda1");
+        // No sysfs to consult: keep the mapper name.
+        assert_eq!(device_name(&fs, "/dev/mapper/vg-data"), "vg-data");
+    }
+
+    const LUKS: &str = "luks-9f3a1c2e-5b7d-4e8f-a0b1-c2d3e4f50617";
+
+    /// dm-0: LVM `fedora-root` on sda2; dm-1: LUKS on nvme0n1p3;
+    /// dm-2: LUKS on top of the LVM volume dm-0.
+    fn dm_fs() -> MemFs {
+        MemFs::new()
+            .with("/sys/block/dm-0/dm/name", "fedora-root\n")
+            .with("/sys/block/dm-0/dm/uuid", "LVM-abc123\n")
+            .with("/sys/block/dm-0/slaves/sda2/dev", "8:2\n")
+            .with("/sys/block/dm-1/dm/name", &format!("{LUKS}\n"))
+            .with("/sys/block/dm-1/dm/uuid", "CRYPT-LUKS2-9f3a1c2e-luks\n")
+            .with("/sys/block/dm-1/slaves/nvme0n1p3/dev", "259:3\n")
+            .with("/sys/block/dm-2/dm/name", "luks-home\n")
+            .with("/sys/block/dm-2/dm/uuid", "CRYPT-LUKS2-0000-luks-home\n")
+            .with("/sys/block/dm-2/slaves/dm-0/dev", "253:0\n")
+            .with("/sys/block/nvme0n1/dev", "259:0\n")
+    }
+
+    #[test]
+    fn luks_is_named_by_the_device_it_decrypts() {
+        let fs = dm_fs();
+        assert_eq!(
+            device_name(&fs, &format!("/dev/mapper/{LUKS}")),
+            "nvme0n1p3"
+        );
+        // Some systems list the kernel name in /proc/mounts.
+        assert_eq!(device_name(&fs, "/dev/dm-1"), "nvme0n1p3");
+        // LUKS on LVM names the logical volume.
+        assert_eq!(device_name(&fs, "/dev/mapper/luks-home"), "fedora-root");
+        // Plain LVM keeps its own, already meaningful name.
+        assert_eq!(device_name(&fs, "/dev/mapper/fedora-root"), "fedora-root");
+        // Unknown mapper device: unchanged.
+        assert_eq!(device_name(&fs, "/dev/mapper/other"), "other");
+    }
+
+    #[test]
+    fn luks_root_end_to_end() {
+        let fs = dm_fs()
+            .with(
+                "/proc/mounts",
+                &format!("/dev/mapper/{LUKS} / btrfs rw 0 0\n"),
+            )
+            .with_space("/", 100 * GIB, 10 * GIB);
+        let disks = read_disks(&fs).unwrap();
+        assert_eq!(disks[0].name(), "nvme0n1p3");
+        assert_eq!(disks[0].device, format!("/dev/mapper/{LUKS}"));
     }
 
     #[test]
@@ -187,6 +276,7 @@ tmpfs /run tmpfs rw 0 0
         let d = Disk {
             mount: "/".into(),
             device: "/dev/sda1".into(),
+            name: "sda1".into(),
             total: 100,
             used: 50,
             avail: 45,
